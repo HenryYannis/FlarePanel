@@ -27,7 +27,7 @@ class DialogManager {
         this.overlay.id = 'custom-dialog-overlay';
 
         this.overlay.addEventListener('click', (e) => {
-            if (e.target === this.overlay) {
+            if (e.target === this.overlay && this.overlay.dataset.static !== 'true') {
                 this.close(null);
             }
         });
@@ -35,6 +35,7 @@ class DialogManager {
         window.addEventListener('keydown', (e) => {
             if (!this.overlay.classList.contains('active')) return;
             if (e.key === 'Escape') {
+                if (this.overlay.dataset.static === 'true') return;
                 e.preventDefault();
                 this.close(null);
             } else if (e.key === 'Enter') {
@@ -71,6 +72,7 @@ class DialogManager {
      */
     confirm(options) {
         this.ensureOverlay();
+        delete this.overlay.dataset.static;
         if (this.currentResolve) {
             this.close(false);
         }
@@ -122,6 +124,7 @@ class DialogManager {
      */
     alert(options) {
         this.ensureOverlay();
+        delete this.overlay.dataset.static;
         if (this.currentResolve) {
             this.close(true);
         }
@@ -166,6 +169,7 @@ class DialogManager {
      */
     prompt(options) {
         this.ensureOverlay();
+        this.overlay.dataset.static = 'true';
         if (this.currentResolve) {
             this.close(null);
         }
