@@ -1,6 +1,5 @@
 // Cloudflare D1 / R2 / KV API 封装
 import { t, langHeaders } from './i18n.js';
-import { R2S3Client, getS3Credentials, syncS3CredentialsFromServer } from './s3-signer.js';
 
 let credentials = { accountId: '', apiToken: '' };
 
@@ -207,59 +206,23 @@ export async function deleteR2Object(bucketName, key) {
 }
 
 
-// 获取可用的 R2 S3 客户端（纯云端迁移必需；未配置时直接报错，不做下载重传回退）
-async function getRequiredS3Client() {
-    let s3Creds = getS3Credentials();
-    if (!s3Creds?.accessKeyId || !s3Creds?.secretAccessKey) {
-        const synced = await syncS3CredentialsFromServer(credentials.apiToken);
-        if (synced) s3Creds = synced;
-    }
-    if (!s3Creds?.accessKeyId || !s3Creds?.secretAccessKey) {
-        throw new Error(t('api.s3NotConfigured'));
-    }
-    return new R2S3Client({
-        accountId: credentials.accountId,
-        accessKeyId: s3Creds.accessKeyId,
-        secretAccessKey: s3Creds.secretAccessKey,
-        cfToken: credentials.apiToken
-    });
-}
-
-// 判断存储桶里是否已经有这个文件（精确匹配 Key）
-async function r2ObjectExists(bucketName, key) {
-    // 带 delimiter 只列同一层，避免前缀下文件很多时翻很多页
-    const { objects } = await listR2Objects(bucketName, key, { delimiter: '/' });
-    return objects.some(obj => obj.key === key);
-}
-
-// 重命名文件 (S3 云端 CopyObject + Delete + D1 历史下载数迁移)
-// 目标位置已有同名文件时直接报错，避免把别的文件覆盖掉
-export async function renameR2Object(bucketName, oldKey, newKey, dbId = null, { skipExistCheck = false } = {}) {
+// 重命名文件 (交由服务端接口一次性完成同名检查、S3 云端 CopyObject、删旧文件与 D1 路径更新)
+export async function renameR2Object(bucketName, oldKey, newKey, dbId = null) {
     if (oldKey === newKey) return true;
 
-    if (!skipExistCheck && await r2ObjectExists(bucketName, newKey)) {
-        throw new Error(t('api.targetExists', { key: newKey }));
-    }
+    const res = await fetch('/api/r2/rename-object', {
+        method: 'POST',
+        headers: {
+            ...authHeaders(),
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ bucketName, oldKey, newKey, dbId })
+    });
 
-    const s3 = await getRequiredS3Client();
-
-    // 1. 云端直接复制为新文件（自动保留原 Content-Type 与元数据，不经过浏览器流量）
-    await s3.copyObject(bucketName, oldKey, newKey);
-
-    // 2. 删除旧文件
-    await deleteR2Object(bucketName, oldKey);
-
-    // 3. 同步更新 D1 下载统计表路径（确保下载量不丢失）
-    if (dbId) {
-        try {
-            await queryDatabase(dbId, `
-                UPDATE file_downloads 
-                SET file_path = ? 
-                WHERE file_path = ?
-            `, [newKey, oldKey]);
-        } catch (dbErr) {
-            console.warn("Failed to update the D1 download record path (non-fatal):", dbErr);
-        }
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+        const msg = data?.error || data?.errors?.[0]?.message || `HTTP ${res.status}`;
+        throw new Error(msg);
     }
     return true;
 }

@@ -329,28 +329,4 @@ ${sortedParts.map(p => `  <Part>
             headers: signedHeaders
         }).catch(() => {});
     }
-
-    // 5. 云端直接复制对象（不经过浏览器流量）
-    async copyObject(bucket, sourceKey, destKey) {
-        const path = `${bucket}/${destKey}`;
-        const copySource = '/' + `${bucket}/${sourceKey}`.split('/').map(encodeURIComponent).join('/');
-        const { url, headers: signedHeaders } = await this.signRequest({
-            method: 'PUT',
-            path,
-            headers: {
-                'x-amz-copy-source': copySource
-            }
-        });
-
-        const res = await fetch(url, {
-            method: 'PUT',
-            headers: signedHeaders
-        });
-
-        const xmlText = await res.text();
-        if (!res.ok || xmlText.includes('<Error>')) {
-            throw new Error(t('s3.copyFailed', { status: res.status, msg: xmlText.slice(0, 300) }));
-        }
-        return true;
-    }
 }

@@ -72,14 +72,23 @@ export async function onRequest(context) {
         }
 
         const keys = await s3.listObjectsV2(bucketName, oldPrefix);
+        const CONCURRENCY = 3;
+        let nextIndex = 0;
         let movedCount = 0;
 
-        for (const oldKey of keys) {
-            const newKey = newPrefix + oldKey.slice(oldPrefix.length);
-            await s3.copyObject(bucketName, oldKey, newKey);
-            await s3.deleteObject(bucketName, oldKey);
-            movedCount++;
+        async function worker() {
+            while (nextIndex < keys.length) {
+                const oldKey = keys[nextIndex++];
+                const newKey = newPrefix + oldKey.slice(oldPrefix.length);
+                await s3.copyObject(bucketName, oldKey, newKey);
+                await s3.deleteObject(bucketName, oldKey);
+                movedCount++;
+            }
         }
+
+        await Promise.all(
+            Array.from({ length: Math.min(CONCURRENCY, keys.length) }, worker)
+        );
 
         // 同步更新 D1 下载统计路径（单条 SQL 批量更新前缀，非致命）
         if (dbId && movedCount > 0) {

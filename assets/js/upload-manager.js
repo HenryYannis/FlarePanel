@@ -14,7 +14,7 @@ export { syncS3CredentialsFromServer, getS3Credentials, saveS3Credentials };
 class UploadManager {
     constructor() {
         this.tasks = [];
-        this.concurrency = 2;
+        this.concurrency = 3;
         this.activeCount = 0;
         this.isMinimized = false;
         this.onCompleteCallback = null;
@@ -213,52 +213,64 @@ class UploadManager {
         const uploadId = await s3Client.createMultipartUpload(task.bucketName, task.key, task.file.type || 'application/octet-stream');
 
         try {
-            let uploadedBytes = 0;
+            const PART_CONCURRENCY = 3;
+            const loadedByPart = new Float64Array(totalParts + 1);
+            let completedParts = 0;
+            let nextPart = 1;
             let lastTime = Date.now();
             let lastLoaded = 0;
 
-            for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
-                if (task.controller.signal.aborted) {
-                    throw new DOMException(t('api.uploadCancelled'), 'AbortError');
+            const updateProgress = () => {
+                let currentTotalLoaded = 0;
+                for (let i = 1; i <= totalParts; i++) currentTotalLoaded += loadedByPart[i];
+                task.loaded = currentTotalLoaded;
+                task.progress = Math.min(99, Math.round((currentTotalLoaded / task.size) * 100));
+
+                const now = Date.now();
+                const timeDiff = (now - lastTime) / 1000;
+                if (timeDiff >= 0.3) {
+                    task.speed = (currentTotalLoaded - lastLoaded) / timeDiff;
+                    lastTime = now;
+                    lastLoaded = currentTotalLoaded;
                 }
-
-                const start = (partNumber - 1) * CHUNK_SIZE;
-                const end = Math.min(start + CHUNK_SIZE, task.size);
-                const chunkBlob = task.file.slice(start, end);
-
-                let partLoadedSoFar = 0;
-                const partRes = await s3Client.uploadPart({
-                    bucket: task.bucketName,
-                    key: task.key,
-                    uploadId: uploadId,
-                    partNumber: partNumber,
-                    chunkBlob: chunkBlob,
-                    signal: task.controller.signal,
-                    onProgress: (loadedInPart) => {
-                        partLoadedSoFar = loadedInPart;
-                        const currentTotalLoaded = uploadedBytes + partLoadedSoFar;
-                        task.loaded = currentTotalLoaded;
-                        task.progress = Math.min(99, Math.round((currentTotalLoaded / task.size) * 100));
-
-                        const now = Date.now();
-                        const timeDiff = (now - lastTime) / 1000;
-                        if (timeDiff >= 0.3) {
-                            task.speed = (currentTotalLoaded - lastLoaded) / timeDiff;
-                            lastTime = now;
-                            lastLoaded = currentTotalLoaded;
-                        }
-                        this.updateTaskUI(task, t('upload.part', { part: partNumber, total: totalParts }));
-                        this.updateCapsuleUI();
-                    }
-                });
-
-                parts.push(partRes);
-                uploadedBytes += (end - start);
-                task.loaded = uploadedBytes;
-                task.progress = Math.min(99, Math.round((uploadedBytes / task.size) * 100));
-                this.updateTaskUI(task, t('upload.part', { part: partNumber, total: totalParts }));
+                this.updateTaskUI(task, t('upload.part', { part: Math.min(totalParts, completedParts + 1), total: totalParts }));
                 this.updateCapsuleUI();
-            }
+            };
+
+            const partWorker = async () => {
+                while (nextPart <= totalParts) {
+                    if (task.controller.signal.aborted) {
+                        throw new DOMException(t('api.uploadCancelled'), 'AbortError');
+                    }
+
+                    const partNumber = nextPart++;
+                    const start = (partNumber - 1) * CHUNK_SIZE;
+                    const end = Math.min(start + CHUNK_SIZE, task.size);
+                    const chunkBlob = task.file.slice(start, end);
+
+                    const partRes = await s3Client.uploadPart({
+                        bucket: task.bucketName,
+                        key: task.key,
+                        uploadId: uploadId,
+                        partNumber: partNumber,
+                        chunkBlob: chunkBlob,
+                        signal: task.controller.signal,
+                        onProgress: (loadedInPart) => {
+                            loadedByPart[partNumber] = loadedInPart;
+                            updateProgress();
+                        }
+                    });
+
+                    parts.push(partRes);
+                    loadedByPart[partNumber] = end - start;
+                    completedParts++;
+                    updateProgress();
+                }
+            };
+
+            await Promise.all(
+                Array.from({ length: Math.min(PART_CONCURRENCY, totalParts) }, partWorker)
+            );
 
             // 完成合并
             this.updateTaskUI(task, t('upload.merging'));
