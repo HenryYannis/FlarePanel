@@ -116,15 +116,17 @@ class UploadManager {
     }
 
     processQueue() {
-        if (this.activeCount >= this.concurrency) return;
+        while (this.activeCount < this.concurrency) {
+            const nextTask = this.tasks.find(tk => tk.status === 'pending');
+            if (!nextTask) {
+                if (this.activeCount === 0) {
+                    this.checkAllCompleted();
+                }
+                break;
+            }
 
-        const nextTask = this.tasks.find(tk => tk.status === 'pending');
-        if (!nextTask) {
-            this.checkAllCompleted();
-            return;
+            this.startTask(nextTask);
         }
-
-        this.startTask(nextTask);
     }
 
     async startTask(task) {
