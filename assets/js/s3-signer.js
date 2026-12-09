@@ -4,7 +4,60 @@
 // ============================================
 
 import { t, langHeaders } from './i18n.js';
-import { getCredentials } from './api.js';
+
+const DEFAULT_S3_CREDS = {
+    accessKeyId: '',
+    secretAccessKey: ''
+};
+
+export async function syncS3CredentialsFromServer(apiToken) {
+    if (!apiToken) return null;
+    try {
+        const res = await fetch('/api/s3-credentials', {
+            method: 'GET',
+            headers: {
+                'Authorization': `Bearer ${apiToken}`,
+                ...langHeaders()
+            }
+        });
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data && data.success && data.accessKeyId && data.secretAccessKey) {
+            saveS3Credentials({
+                accessKeyId: data.accessKeyId,
+                secretAccessKey: data.secretAccessKey
+            });
+            return {
+                accessKeyId: data.accessKeyId,
+                secretAccessKey: data.secretAccessKey
+            };
+        }
+    } catch (e) {
+        console.warn('Failed to load S3 credentials from Pages env:', e.message);
+    }
+    return null;
+}
+
+export function getS3Credentials() {
+    try {
+        const raw = localStorage.getItem('cf_s3_credentials');
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.accessKeyId && parsed.secretAccessKey) {
+                return parsed;
+            }
+        }
+    } catch (e) {}
+    return DEFAULT_S3_CREDS;
+}
+
+export function saveS3Credentials(creds) {
+    if (creds && creds.accessKeyId && creds.secretAccessKey) {
+        localStorage.setItem('cf_s3_credentials', JSON.stringify(creds));
+    } else {
+        localStorage.removeItem('cf_s3_credentials');
+    }
+}
 
 async function sha256Hex(data) {
     let buffer;
@@ -117,7 +170,7 @@ export class R2S3Client {
             ...reqHeaders,
             'Authorization': authorizationHeader,
             'x-cf-account-id': this.accountId,
-            'x-cf-token': this.cfToken || getCredentials().apiToken || '',
+            'x-cf-token': this.cfToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('cf_api_token') : '') || '',
             ...langHeaders()
         };
 
@@ -275,5 +328,29 @@ ${sortedParts.map(p => `  <Part>
             method: 'DELETE',
             headers: signedHeaders
         }).catch(() => {});
+    }
+
+    // 5. 云端直接复制对象（不经过浏览器流量）
+    async copyObject(bucket, sourceKey, destKey) {
+        const path = `${bucket}/${destKey}`;
+        const copySource = '/' + `${bucket}/${sourceKey}`.split('/').map(encodeURIComponent).join('/');
+        const { url, headers: signedHeaders } = await this.signRequest({
+            method: 'PUT',
+            path,
+            headers: {
+                'x-amz-copy-source': copySource
+            }
+        });
+
+        const res = await fetch(url, {
+            method: 'PUT',
+            headers: signedHeaders
+        });
+
+        const xmlText = await res.text();
+        if (!res.ok || xmlText.includes('<Error>')) {
+            throw new Error(t('s3.copyFailed', { status: res.status, msg: xmlText.slice(0, 300) }));
+        }
+        return true;
     }
 }

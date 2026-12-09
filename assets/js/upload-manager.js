@@ -1,63 +1,15 @@
 import { uploadR2ObjectWithProgress } from './api.js';
 import { getFileExt, escapeHtml } from './utils.js';
-import { R2S3Client } from './s3-signer.js';
+import {
+    R2S3Client,
+    syncS3CredentialsFromServer,
+    getS3Credentials,
+    saveS3Credentials
+} from './s3-signer.js';
 import { showConfirm } from './dialog.js';
-import { t, langHeaders } from './i18n.js';
+import { t } from './i18n.js';
 
-// 默认内置的 R2 S3 专线凭证（清空明文硬编码，优先从 Pages 环境变量或本地缓存加载）
-const DEFAULT_S3_CREDS = {
-    accessKeyId: '',
-    secretAccessKey: ''
-};
-
-export async function syncS3CredentialsFromServer(apiToken) {
-    if (!apiToken) return null;
-    try {
-        const res = await fetch('/api/s3-credentials', {
-            method: 'GET',
-            headers: {
-                'Authorization': `Bearer ${apiToken}`,
-                ...langHeaders()
-            }
-        });
-        if (!res.ok) return null;
-        const data = await res.json();
-        if (data && data.success && data.accessKeyId && data.secretAccessKey) {
-            saveS3Credentials({
-                accessKeyId: data.accessKeyId,
-                secretAccessKey: data.secretAccessKey
-            });
-            return {
-                accessKeyId: data.accessKeyId,
-                secretAccessKey: data.secretAccessKey
-            };
-        }
-    } catch (e) {
-        console.warn('Failed to load S3 credentials from Pages env:', e.message);
-    }
-    return null;
-}
-
-export function getS3Credentials() {
-    try {
-        const raw = localStorage.getItem('cf_s3_credentials');
-        if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && parsed.accessKeyId && parsed.secretAccessKey) {
-                return parsed;
-            }
-        }
-    } catch (e) {}
-    return DEFAULT_S3_CREDS;
-}
-
-export function saveS3Credentials(creds) {
-    if (creds && creds.accessKeyId && creds.secretAccessKey) {
-        localStorage.setItem('cf_s3_credentials', JSON.stringify(creds));
-    } else {
-        localStorage.removeItem('cf_s3_credentials');
-    }
-}
+export { syncS3CredentialsFromServer, getS3Credentials, saveS3Credentials };
 
 class UploadManager {
     constructor() {

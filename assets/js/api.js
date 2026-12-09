@@ -1,5 +1,6 @@
 // Cloudflare D1 / R2 / KV API 封装
 import { t, langHeaders } from './i18n.js';
+import { R2S3Client, getS3Credentials, syncS3CredentialsFromServer } from './s3-signer.js';
 
 let credentials = { accountId: '', apiToken: '' };
 
@@ -206,24 +207,22 @@ export async function deleteR2Object(bucketName, key) {
 }
 
 
-// 读取对象内容，同时带回 Content-Type（重命名/移动时原样写回，避免图片、网页变成下载文件）
-// 只用已鉴权的 R2 API：公开 filesDomain/CDN 可能 Soft-404 或返回错误正文，
-// 若据此 put 再删旧 key 会静默毁掉文件，所以这里绝不信任未鉴权的公开 URL。
-export async function getR2ObjectArrayBuffer(bucketName, key) {
-    const url = `/api/cf/accounts/${credentials.accountId}/r2/buckets/${bucketName}/objects/${encodeURIComponent(key)}`;
-    const res = await fetch(url, {
-        method: 'GET',
-        headers: {
-            ...authHeaders()
-        }
-    });
-    if (!res.ok) {
-        throw new Error(t('api.readFailed', { status: res.status }));
+// 获取可用的 R2 S3 客户端（纯云端迁移必需；未配置时直接报错，不做下载重传回退）
+async function getRequiredS3Client() {
+    let s3Creds = getS3Credentials();
+    if (!s3Creds?.accessKeyId || !s3Creds?.secretAccessKey) {
+        const synced = await syncS3CredentialsFromServer(credentials.apiToken);
+        if (synced) s3Creds = synced;
     }
-    return {
-        buffer: await res.arrayBuffer(),
-        contentType: res.headers.get('content-type') || 'application/octet-stream'
-    };
+    if (!s3Creds?.accessKeyId || !s3Creds?.secretAccessKey) {
+        throw new Error(t('api.s3NotConfigured'));
+    }
+    return new R2S3Client({
+        accountId: credentials.accountId,
+        accessKeyId: s3Creds.accessKeyId,
+        secretAccessKey: s3Creds.secretAccessKey,
+        cfToken: credentials.apiToken
+    });
 }
 
 // 判断存储桶里是否已经有这个文件（精确匹配 Key）
@@ -233,7 +232,7 @@ async function r2ObjectExists(bucketName, key) {
     return objects.some(obj => obj.key === key);
 }
 
-// 重命名文件 (Copy + Delete + D1 历史下载数迁移)
+// 重命名文件 (S3 云端 CopyObject + Delete + D1 历史下载数迁移)
 // 目标位置已有同名文件时直接报错，避免把别的文件覆盖掉
 export async function renameR2Object(bucketName, oldKey, newKey, dbId = null, { skipExistCheck = false } = {}) {
     if (oldKey === newKey) return true;
@@ -241,17 +240,16 @@ export async function renameR2Object(bucketName, oldKey, newKey, dbId = null, { 
     if (!skipExistCheck && await r2ObjectExists(bucketName, newKey)) {
         throw new Error(t('api.targetExists', { key: newKey }));
     }
-    
-    // 1. 读取原文件内容
-    const { buffer, contentType } = await getR2ObjectArrayBuffer(bucketName, oldKey);
 
-    // 2. 写入新文件（保留原 Content-Type）
-    await putR2Object(bucketName, newKey, buffer, contentType);
+    const s3 = await getRequiredS3Client();
 
-    // 3. 删除旧文件
+    // 1. 云端直接复制为新文件（自动保留原 Content-Type 与元数据，不经过浏览器流量）
+    await s3.copyObject(bucketName, oldKey, newKey);
+
+    // 2. 删除旧文件
     await deleteR2Object(bucketName, oldKey);
 
-    // 4. 同步更新 D1 下载统计表路径（确保下载量不丢失）
+    // 3. 同步更新 D1 下载统计表路径（确保下载量不丢失）
     if (dbId) {
         try {
             await queryDatabase(dbId, `
@@ -275,26 +273,23 @@ export async function moveR2Object(bucketName, oldKey, targetDir, dbId = null) {
     return await renameR2Object(bucketName, oldKey, newKey, dbId);
 }
 
-// 重命名文件夹 (批量递归更新前缀 + D1 路径更新)
+// 重命名文件夹 (交由服务端接口一次性完成 S3 云端批量复制、删除旧对象与 D1 路径更新)
 export async function renameR2Folder(bucketName, oldPrefix, newPrefix, dbId = null) {
     if (oldPrefix === newPrefix) return true;
 
-    // 目标文件夹已存在（里面有任何文件）时不合并，避免同名文件被覆盖
-    const { objects: existing } = await listR2Objects(bucketName, newPrefix);
-    if (existing.length > 0) {
-        throw new Error(t('api.targetFolderExists', { prefix: newPrefix }));
-    }
+    const res = await fetch('/api/r2/rename-folder', {
+        method: 'POST',
+        headers: {
+            ...authHeaders(),
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ bucketName, oldPrefix, newPrefix, dbId })
+    });
 
-    // 1. 列出该前缀下的所有对象（超过 1000 个时自动翻页）
-    const { objects } = await listR2Objects(bucketName, oldPrefix);
-
-    for (const obj of objects) {
-        const oldKey = obj.key;
-        if (oldKey) {
-            const newKey = newPrefix + oldKey.slice(oldPrefix.length);
-            // 上面已确认目标文件夹为空，逐个文件不再重复检查
-            await renameR2Object(bucketName, oldKey, newKey, dbId, { skipExistCheck: true });
-        }
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+        const msg = data?.error || data?.errors?.[0]?.message || `HTTP ${res.status}`;
+        throw new Error(msg);
     }
     return true;
 }

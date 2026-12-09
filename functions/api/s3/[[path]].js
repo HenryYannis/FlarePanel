@@ -10,7 +10,7 @@ import { requireAdmin, configuredAccountId, errorResponse } from '../../../lib/a
 const CORS = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept-Language, x-cf-token, x-cf-account-id, x-amz-date, x-amz-content-sha256, x-amz-security-token, x-amz-user-agent',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept-Language, x-cf-token, x-cf-account-id, x-amz-date, x-amz-content-sha256, x-amz-security-token, x-amz-user-agent, x-amz-copy-source, x-amz-metadata-directive',
     'Access-Control-Expose-Headers': 'ETag, x-amz-request-id'
 };
 
